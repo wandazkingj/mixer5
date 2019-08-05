@@ -13,12 +13,11 @@ import {
     mix,
     genDepositProof,
     areEqualAddresses,
+    getSnarks,
 } from './utils'
 
 import { sleep } from 'mixer-utils'
 import {
-    SnarkProvingKey,
-    SnarkVerifyingKey,
     genRandomBuffer,
     genIdentity,
     genIdentityCommitment,
@@ -30,12 +29,12 @@ import {
     verifySignature,
     genSignalAndSignalHash,
     genWitness,
+    genWitnessInputs,
     extractWitnessRoot,
     genPathElementsAndIndex,
     genProof,
     genPublicSignals,
     verifyProof,
-    unstringifyBigInts,
     setupTree,
 } from 'mixer-crypto'
 
@@ -43,7 +42,11 @@ import { genAccounts } from '../accounts'
 import buildMiMC from '../buildMiMC'
 const Mixer = require('../../compiled/Mixer.json')
 
-import { deploy } from '../deploy/deploy'
+import {
+    deployAllContractsForEthMixer,
+    deployAllContractsForTokenMixer,
+    deployToken,
+} from '../deploy/deploy'
 
 const accounts = genAccounts()
 const recipientAddress = accounts[1].address
@@ -68,11 +71,6 @@ for (let i=0; i < users.length; i++) {
 
     let keyBuf = genRandomBuffer(32)
     let idNullifierBytes = genRandomBuffer(31)
-
-    //if (i === 0) {
-        //keyBuf = Buffer.from('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'hex')
-        //idNullifierBytes = Buffer.from('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'hex')
-    //}
 
     // Generate an eddsa identity, identity nullifier, and identity commitment
     // per user
@@ -110,7 +108,7 @@ describe('Mixer', () => {
     before(async () => {
         await buildMiMC()
 
-        const contracts = await deploy(deployer, contractsPath)
+        const contracts = await deployAllContractsForEthMixer(deployer, contractsPath)
         mimcContract = contracts.mimcContract
         multipleMerkleTreeContract = contracts.multipleMerkleTreeContract
         semaphoreContract = contracts.semaphoreContract
@@ -127,6 +125,7 @@ describe('Mixer', () => {
                     {},
                     '0x0000000000000000000000000000000000000000',
                     ethers.utils.parseEther(config.mixAmtEth),
+                    '0x0000000000000000000000000000000000000000',
                 )
             )
             await sleep(1000)
@@ -139,6 +138,7 @@ describe('Mixer', () => {
                     {},
                     semaphoreContract.contractAddress,
                     ethers.utils.parseEther('0'),
+                    '0x0000000000000000000000000000000000000000',
                 )
             )
             await sleep(1000)
@@ -176,24 +176,7 @@ describe('Mixer', () => {
         const tree = setupTree()
 
         // get the circuit, verifying key, and proving key
-        const verifyingKey: SnarkVerifyingKey = unstringifyBigInts(
-            JSON.parse(fs.readFileSync(
-                path.join(
-                    __dirname,
-                    '../../../semaphore/semaphorejs/build/verification_key.json',
-                )
-            ))
-        )
-
-        const provingKey: SnarkProvingKey = fs.readFileSync(
-            path.join(__dirname, '../../../semaphore/semaphorejs/build/proving_key.bin'),
-        )
-        const circuitPath = '../../../semaphore/semaphorejs/build/circuit.json'
-        const cirDef = JSON.parse(
-            fs.readFileSync(path.join(__dirname, circuitPath)).toString()
-        )
-
-        const circuit = genCircuit(cirDef)
+        const { verifyingKey, provingKey, circuit } = getSnarks()
 
         const identity = identities[users[0]]
         const identityCommitment = identity.identityCommitment
@@ -222,7 +205,7 @@ describe('Mixer', () => {
             await assert.revert(mixerContract.deposit(identityCommitment.toString(), { value: depositAmt.add(1) }))
         })
 
-        it('should perform a deposit', async () => {
+        it('should perform an ETH deposit', async () => {
             // make a deposit (by the first user)
             const tx = await mixerContract.deposit(identityCommitment.toString(), { value: depositAmt })
             const receipt = await mixerContract.verboseWaitForTransaction(tx)
@@ -244,36 +227,26 @@ describe('Mixer', () => {
             assert.include(leaves, identityCommitment.toString())
         })
 
-        it('should make a withdrawal', async () => {
+        it('should make an ETH withdrawal', async () => {
             await tree.update(nextIndex, identityCommitment.toString())
 
-            const identityPath = await tree.path(nextIndex)
-
-            const { identityPathElements, identityPathIndex } = await genPathElementsAndIndex(
+            const {
+                signature,
+                msg,
+                signalHash,
+                signal,
+                identityPath,
+                identityPathElements,
+                identityPathIndex,
+            } = await genWitnessInputs(
                 tree,
+                nextIndex,
                 identityCommitment,
-            )
-
-            const { signalHash, signal } = genSignalAndSignalHash(
-                recipientAddress, relayerAddress, feeAmt,
-            )
-
-            // signature = signEddsa(
-            //     privKey,
-            //     mimcHash(
-            //         externalNullifier,
-            //         sha256Hash(
-            //             keccak256Hash(
-            //                 recipientAddress, relayerAddress, feeAmt
-            //             )
-            //         )
-            //     )
-            // )
-
-            const { signature, msg } = genSignedMsg(
+                recipientAddress,
+                relayerAddress,
+                feeAmt,
                 identity.privKey,
                 externalNullifier,
-                signalHash, 
             )
 
             assert.isTrue(verifySignature(msg, signature, identity.pubKey))
